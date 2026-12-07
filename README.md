@@ -1,12 +1,31 @@
 # QQ Motion Video
 
-**A short-form video platform engineered for 1,000,000 concurrent viewers.**
+**A short-form video platform prototype designed toward 1,000,000 concurrent viewers.**
 
 This repository is not a tutorial clone. It is a load-model-first design: every component exists because a
 specific number on the capacity sheet forced it to exist. The goal is to answer, with numbers, the question
 *"what actually breaks at a million concurrent users, and what do you do about it?"*
 
-> **Status:** Architecture and design specification complete. Implementation tracked in the [roadmap](#roadmap).
+> **Status:** A local multipart upload API and asynchronous single-rendition FFmpeg-to-HLS pipeline are implemented. The 1M viewer and throughput figures below are design targets; they have not been measured. Metadata and job state are currently in memory, and media is stored on local disk.
+
+## Run locally
+
+Requires Go 1.22 or newer and FFmpeg on `PATH` (or set `FFMPEG_PATH`).
+
+```powershell
+go run ./cmd/api
+```
+
+Upload a local video. The API returns `202 Accepted`; poll the returned video URL until `state` is `READY`, then open `playback_url` in an HLS-capable player.
+
+```powershell
+curl.exe -X POST http://localhost:8080/api/videos `
+  -F "caption=My first upload" `
+  -F "video=@sample.mp4"
+curl.exe http://localhost:8080/api/videos/VIDEO_ID
+```
+
+Set `MEDIA_DIR` to choose the local media directory. This starter is not yet safe to deploy as a Vercel function: its worker and files need persistent storage and a long-running process. Vercel can host a future web client while the API, queue, and media storage run separately.
 
 ---
 
@@ -34,11 +53,13 @@ and that is exactly where this design spends its complexity budget.
 
 ## Features
 
-### V1 — Core loop (working system)
+### V1 — Core loop (in progress)
 - [ ] Email/password + OAuth signup, JWT access + rotating refresh tokens
+- [x] Local multipart upload with a 200 MiB request limit and SHA-256 source digest
 - [ ] Resumable multipart upload directly to object storage (pre-signed URLs, no bytes through app tier)
 - [ ] Content-addressed dedupe via SHA-256 (re-uploads cost zero storage)
-- [ ] Transcode pipeline: FFmpeg ladder (360p/480p/720p/1080p + HLS), LL-HLS packaging, thumbnail + sprite generation
+- [x] Async local FFmpeg worker creates a single-rendition HLS playlist and segments
+- [ ] Production transcode ladder (360p/480p/720p/1080p), LL-HLS, thumbnails, and sprites
 - [ ] Per-title encoding — complexity analysis picks the ladder per video, not one ladder for all
 - [ ] Signed CDN playback URLs with short TTL and per-session watermarking
 - [ ] Feed: hybrid fan-out (write for normal users, read-time merge for celebrity accounts)
