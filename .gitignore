@@ -35,6 +35,7 @@ secrets/
 *.mov
 *.m3u8
 *.ts
+!web/**/*.ts
 !docs/**/*.mp4
 
 # Editors / OS
