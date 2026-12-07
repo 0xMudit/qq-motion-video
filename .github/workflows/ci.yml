@@ -20,5 +20,13 @@ jobs:
       - run: go test -race ./...
       - run: go vet ./...
       - run: go build ./...
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web application
+        working-directory: web
+        run: npm ci && npm run build
       - name: Build container image
         run: docker build --tag qq-motion-video-api:ci .

@@ -4,3 +4,5 @@ data
 *.md
 !README.md
 loadtest
+web/node_modules
+web/dist

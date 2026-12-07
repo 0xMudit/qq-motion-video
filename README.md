@@ -45,7 +45,7 @@ Set `MEDIA_DIR` to choose the local media directory. Metadata is atomically repl
 
 ### Demo UI and deployment
 
-`web/` is a static upload/playback screen and `vercel.json` configures it as the Vercel output. Deploy the web client, then enter the separately hosted API URL in the page. Set `CORS_ALLOWED_ORIGIN` on the API to the exact Vercel origin. Run the API and FFmpeg worker together as a long-lived container with a durable volume; store production media in object storage and serve it through a CDN.
+`web/` is a React + Vite application styled with Tailwind CSS and shadcn/ui components. Run it locally with `cd web && npm ci && npm run dev`; create a production bundle with `npm run build`. The shadcn component source lives in `web/src/components/ui/`. GitHub Pages builds and publishes `web/dist`, while `vercel.json` points Vercel at the same output. Enter the separately hosted API URL in Creator Studio and set `CORS_ALLOWED_ORIGIN` on the API to the exact frontend origin. Run the API and FFmpeg worker together as a long-lived container with a durable volume; store production media in object storage and serve it through a CDN.
 
 ### Load scenario
 

@@ -1,0 +1,84 @@
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react"
+import { Check, ChevronRight, CirclePlay, Clapperboard, ListPlus, Search, Upload, UserRound, Video } from "lucide-react"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
+import { Separator } from "@/components/ui/separator"
+
+const titles = [
+  { name: "After the Last Signal", description: "A lone engineer follows a transmission into a city erased from every map. Eight episodes. One signal left.", kind: "New series · 8 episodes", art: "poster-p1", short: "AFTER THE\nLAST SIGNAL" },
+  { name: "Velvet City", description: "An ambitious composer finds the hidden rhythm of a city that never sleeps.", kind: "Drama · 6 episodes", art: "poster-p2", short: "VELVET\nCITY" },
+  { name: "Wild Meridian", description: "A field biologist crosses the last untouched valley to protect a species no one has ever seen.", kind: "Adventure · Film", art: "poster-p3", short: "WILD\nMERIDIAN" },
+  { name: "The Quiet Orbit", description: "A repair crew discovers a message waiting in the dark beyond Earth's orbit.", kind: "Sci-fi · 10 episodes", art: "poster-p4", short: "THE QUIET\nORBIT" },
+  { name: "A Summer Elsewhere", description: "Two strangers take the long way home, and find a reason to stay.", kind: "Romance · Film", art: "poster-p5", short: "A SUMMER\nELSEWHERE" },
+]
+
+export default function App() {
+  const [selected, setSelected] = useState(titles[0])
+  const [query, setQuery] = useState("")
+  const [saved, setSaved] = useState(false)
+  const [apiBase, setApiBase] = useState(() => localStorage.getItem("qq-motion-api-base") ?? "")
+  const [status, setStatus] = useState("Connect a backend API to start an upload.")
+  const [progress, setProgress] = useState(0)
+  const [videoId, setVideoId] = useState("")
+  const [videoState, setVideoState] = useState("")
+  const [playlist, setPlaylist] = useState("")
+  const fileRef = useRef<HTMLInputElement>(null)
+  const playerRef = useRef<HTMLVideoElement>(null)
+  const studioRef = useRef<HTMLElement>(null)
+
+  function chooseTitle(title: typeof titles[number]) { setSelected(title); window.scrollTo({ top: 0, behavior: "smooth" }) }
+  function saveApi() { const clean = apiBase.trim().replace(/\/$/, ""); setApiBase(clean); localStorage.setItem("qq-motion-api-base", clean); setStatus(clean ? `Connected to ${clean}` : "Enter the backend URL to connect.") }
+  useEffect(() => {
+    const video = playerRef.current
+    if (!playlist || !video) return
+    if (video.canPlayType("application/vnd.apple.mpegurl")) { video.src = playlist; return }
+    let player: import("hls.js").default | undefined
+    let cancelled = false
+    void import("hls.js").then(({ default: Hls }) => { if (!cancelled && Hls.isSupported()) { player = new Hls(); player.loadSource(playlist); player.attachMedia(video) } })
+    return () => { cancelled = true; player?.destroy() }
+  }, [playlist])
+  function poll(id: string, base: string) {
+    const timer = window.setInterval(async () => {
+      try {
+        const response = await fetch(`${base}/api/videos/${id}`)
+        const video = await response.json()
+        setVideoState(`${video.state} · SHA-256 ${video.sha256}`)
+        if (video.state === "READY") { window.clearInterval(timer); setStatus("Transcode complete. Your HLS video is ready."); setPlaylist(base + video.playback_url) }
+        if (video.state === "FAILED") { window.clearInterval(timer); setStatus(`Processing failed: ${video.error || "unknown error"}`) }
+      } catch (error) { window.clearInterval(timer); setStatus(`Could not read processing status: ${String(error)}`) }
+    }, 1500)
+  }
+  function upload(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const base = apiBase.trim().replace(/\/$/, "")
+    const file = fileRef.current?.files?.[0]
+    if (!base) { setStatus("Connect the deployed backend API before uploading."); return }
+    if (!file) return
+    const data = new FormData(); data.append("video", file); data.append("caption", String(new FormData(event.currentTarget).get("caption") || ""))
+    const request = new XMLHttpRequest(); request.open("POST", `${base}/api/videos`)
+    request.upload.onprogress = e => { if (e.lengthComputable) { const percent = Math.round(e.loaded / e.total * 100); setProgress(percent); setStatus(`Uploading · ${percent}%`) } }
+    request.onerror = () => setStatus("Upload failed. Check the API URL and CORS settings.")
+    request.onload = () => {
+      let result: { id?: string; state?: string; error?: string }
+      try { result = JSON.parse(request.responseText) as typeof result } catch { setStatus("API returned an invalid response."); return }
+      if (request.status !== 202 || !result.id) { setStatus(result.error || `Upload failed (${request.status})`); return }
+      setVideoId(result.id); setVideoState(result.state || "QUEUED"); setStatus("Upload stored · waiting for the worker…"); poll(result.id, base)
+    }
+    request.send(data)
+  }
+  function searchChange(event: ChangeEvent<HTMLInputElement>) { setQuery(event.target.value) }
+  const visibleTitles = titles.filter(title => title.name.toLowerCase().includes(query.toLowerCase()))
+
+  return <div className="min-h-screen bg-background text-foreground">
+    <nav className="motion-nav"><a href="#home" className="motion-brand"><span className="motion-logo">QQ</span>motion</a><div className="motion-links"><a href="#home">Home</a><a href="#series">Series</a><a href="#films">Films</a><a href="#studio">Studio</a></div><div className="motion-tools"><Search className="size-4 text-white/80"/><Input aria-label="Search titles" placeholder="Search titles" className="h-8 w-36 border-white/20 bg-black/30 text-xs text-white placeholder:text-white/60" value={query} onChange={searchChange}/><Button variant="ghost" size="icon" aria-label="Profile" className="rounded-full text-white"><UserRound/></Button></div></nav>
+    <header id="home" className="motion-hero"><div className="hero-copy"><div className="hero-kicker">QQ Motion Original · Limited series</div><h1 className="hero-title">{selected.name.toUpperCase()}</h1><div className="hero-meta"><span>2026</span><span>·</span><span>8 episodes</span><Badge variant="outline" className="border-white/35 text-white">4K</Badge><Badge variant="outline" className="border-white/35 text-white">16+</Badge></div><p className="hero-desc">{selected.description}</p><div className="hero-actions"><Button size="lg" onClick={() => studioRef.current?.scrollIntoView({ behavior: "smooth" })}><CirclePlay/> Explore the player</Button><Button size="lg" variant="secondary" onClick={() => setSaved(!saved)}>{saved ? <Check/> : <ListPlus/>}{saved ? "Added to My List" : "My List"}</Button></div></div></header>
+    <main className="motion-main"><div className="mb-7 flex items-center gap-2 text-xs text-zinc-300"><span className="size-2 rounded-full bg-emerald-400 shadow-[0_0_12px_#48d597]"/>Your next story starts here <span className="text-zinc-600">·</span> Streaming previews are ready</div>
+      <section className="section" id="series"><div className="mb-4 flex items-end justify-between"><h2 className="text-xl font-semibold tracking-tight">Continue discovering</h2><Button variant="ghost" size="sm" className="text-zinc-400">Curated for you <ChevronRight className="size-4"/></Button></div><div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 lg:gap-4">{visibleTitles.map(title => <Card key={title.name} className="catalog-card group overflow-hidden border-0 bg-transparent shadow-none" onClick={() => chooseTitle(title)}><div className={`poster ${title.art}`}><span className="poster-title">{title.short.split("\n").map((part, i) => <span key={i} className="block">{part}</span>)}</span></div><CardContent className="px-0 pt-2"><div className="flex items-center justify-between"><CardTitle className="text-sm font-medium">{title.name}</CardTitle><Badge variant="outline" className="border-zinc-700 text-[10px] text-zinc-300">4K</Badge></div><CardDescription className="mt-1 text-xs text-zinc-500">{title.kind}</CardDescription></CardContent></Card>)}</div>{visibleTitles.length === 0 && <p className="py-8 text-sm text-zinc-500">No titles match “{query}”.</p>}</section>
+      <section className="section" id="films"><div className="mb-4 flex items-end justify-between"><h2 className="text-xl font-semibold tracking-tight">Top picks this week</h2><Button variant="ghost" size="sm" className="text-zinc-400">See all <ChevronRight className="size-4"/></Button></div><div className="rank-row">{titles.slice(2).concat(titles.slice(0, 2)).map((title, index) => <div className="rank-item" key={title.name}><span className="rank-num">{index + 1}</span><div className={`poster ${title.art}`} onClick={() => chooseTitle(title)}><span className="poster-title">{title.short.split("\n").map(part => <span key={part} className="block">{part}</span>)}</span></div></div>)}</div></section>
+      <section className="studio-wrap section" id="studio" ref={studioRef}><Card className="border-zinc-800 bg-zinc-950/70"><CardHeader className="gap-2 sm:grid-cols-[1fr_auto]"><div><div className="mb-2 flex items-center gap-2"><Clapperboard className="size-4 text-rose-400"/><Badge variant="secondary">Creator studio</Badge><Badge variant="outline" className="border-zinc-700">HLS pipeline</Badge></div><CardTitle className="text-xl">Bring your own video</CardTitle><CardDescription className="mt-2 max-w-xl">Upload a source file to QQ Motion. The worker stores it, creates an HLS stream, and returns a playable playlist. Connect a deployed API to run the workflow.</CardDescription></div><CardAction><Video className="size-7 text-zinc-500"/></CardAction></CardHeader><Separator className="bg-zinc-800"/><CardContent className="grid gap-5 pt-5 lg:grid-cols-[.8fr_1.2fr]"><div className="space-y-2"><label className="text-xs text-zinc-400" htmlFor="api">Backend API URL</label><div className="flex gap-2"><Input id="api" placeholder="https://your-motion-api.example.com" value={apiBase} onChange={e => setApiBase(e.target.value)} className="border-zinc-700 bg-black/40"/><Button variant="secondary" onClick={saveApi}>Connect</Button></div><p className="text-xs text-zinc-500">API URL is stored in this browser only.</p></div><form onSubmit={upload} className="space-y-3"><Input ref={fileRef} type="file" accept="video/mp4,video/quicktime,video/webm,video/x-matroska,.mkv" required className="border-zinc-700 bg-black/40 file:text-zinc-200"/><Input name="caption" maxLength={500} placeholder="Give this upload a title (optional)" className="border-zinc-700 bg-black/40"/><div className="flex items-center gap-3"><Button type="submit"><Upload/> Upload &amp; process</Button><span className="text-xs text-zinc-500">Up to 200 MiB</span></div><div className="studio-progress"><span style={{ width: `${progress}%` }}/></div><p className="studio-status" role="status">{status}</p>{videoId && <p className="text-xs text-zinc-400">Video {videoId} · {videoState}</p>}{playlist && <div className="space-y-2"><video ref={playerRef} controls playsInline className="studio-video"/><a className="text-xs text-violet-300 underline" href={playlist} target="_blank" rel="noreferrer">Open HLS playlist</a></div>}</form></CardContent></Card></section>
+      <footer className="motion-footer">QQ Motion · Streaming experience and video pipeline portfolio demo. The catalog is illustrative. Media processing requires a connected backend; this project uses local disk storage and an in-process worker. One million concurrent viewers is a design target, not a measured result.</footer>
+    </main>
+  </div>
+}
