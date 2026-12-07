@@ -1,0 +1,42 @@
+# Binaries
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test / coverage
+*.test
+*.out
+coverage.txt
+coverage.html
+
+# Go
+vendor/
+go.work.sum
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Local data (object storage, DB dumps)
+/data/
+/media/
+*.mp4
+*.mkv
+*.mov
+*.m3u8
+*.ts
+!docs/**/*.mp4
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
