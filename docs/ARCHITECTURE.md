@@ -3,6 +3,17 @@
 Deep-dive companion to the [README](../README.md). This document is the source of truth for the data model,
 invariants, consistency boundaries, and failure behaviour.
 
+## Implemented slice and boundary
+
+The current code accepts local multipart uploads, enforces a request-size cap, stores a SHA-256 digest and
+video metadata, queues FFmpeg jobs in-process, creates one HLS rendition, and serves the playlist and
+segments. Metadata updates are atomically replaced on local disk. On restart, incomplete uploads are
+requeued and ready records remain visible. Automated tests cover upload, transcode, and restart behavior.
+
+The Postgres source of truth, object storage, transactional outbox, broker-backed job queue, CDN, auth,
+moderation, and multi-region consistency described below are planned architecture. Local metadata and media
+are for one instance only and do not provide cross-instance transactions or high availability.
+
 ---
 
 ## 1. Design principles

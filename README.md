@@ -6,7 +6,7 @@ This repository is not a tutorial clone. It is a load-model-first design: every 
 specific number on the capacity sheet forced it to exist. The goal is to answer, with numbers, the question
 *"what actually breaks at a million concurrent users, and what do you do about it?"*
 
-> **Status:** A local multipart upload API and asynchronous single-rendition FFmpeg-to-HLS pipeline are implemented. The 1M viewer and throughput figures below are design targets; they have not been measured. Metadata and job state are currently in memory, and media is stored on local disk.
+> **Status:** A local multipart upload API, persisted metadata, restartable in-process job queue, and asynchronous single-rendition FFmpeg-to-HLS pipeline are implemented. The 1M viewer and throughput figures below are design targets; they have not been measured. Metadata and media use one local disk and are not shared across instances.
 
 ## Run locally
 
@@ -14,6 +14,14 @@ Requires Go 1.22 or newer and FFmpeg on `PATH` (or set `FFMPEG_PATH`).
 
 ```powershell
 go run ./cmd/api
+```
+
+Run the correctness suite with `go test ./...`.
+
+Or run the API and its FFmpeg worker in a container with a persistent media volume:
+
+```powershell
+docker compose up --build
 ```
 
 Upload a local video. The API returns `202 Accepted`; poll the returned video URL until `state` is `READY`, then open `playback_url` in an HLS-capable player.
@@ -25,7 +33,32 @@ curl.exe -X POST http://localhost:8080/api/videos `
 curl.exe http://localhost:8080/api/videos/VIDEO_ID
 ```
 
-Set `MEDIA_DIR` to choose the local media directory. This starter is not yet safe to deploy as a Vercel function: its worker and files need persistent storage and a long-running process. Vercel can host a future web client while the API, queue, and media storage run separately.
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/videos` | Upload multipart fields `video` and optional `caption`; returns `202` |
+| `GET /api/videos/{id}` | Read upload/transcode state and the HLS playback URL when ready |
+| `GET /media/{id}/index.m3u8` | Read the HLS playlist for a ready video |
+| `GET /media/{id}/segment_00000.ts` | Read an HLS segment |
+| `GET /healthz` | Liveness |
+
+Set `MEDIA_DIR` to choose the local media directory. Metadata is atomically replaced in `videos.json`; the server requeues uploads interrupted during processing after restart. This is a single-process local store, not a multi-instance database or durable distributed queue. Vercel can host a web client while the API, worker, and media storage run separately.
+
+### Demo UI and deployment
+
+`web/` is a static upload/playback screen and `vercel.json` configures it as the Vercel output. Deploy the web client, then enter the separately hosted API URL in the page. Set `CORS_ALLOWED_ORIGIN` on the API to the exact Vercel origin. Run the API and FFmpeg worker together as a long-lived container with a durable volume; store production media in object storage and serve it through a CDN.
+
+### Load scenario
+
+Install k6, upload a short video, wait for `READY`, then load its playlist and HLS segment using the included scenario:
+
+```powershell
+$env:PLAYLIST_URL = "http://localhost:8081/media/VIDEO_ID/index.m3u8"
+$env:VUS = "25"
+$env:DURATION = "30s"
+k6 run loadtest/playback.js
+```
+
+This measures one local origin and is not a 1M-viewer benchmark. For a meaningful scale result, place a CDN in front of object storage and report cache hit ratio, edge throughput, and origin load.
 
 ---
 
@@ -55,7 +88,7 @@ and that is exactly where this design spends its complexity budget.
 
 ### V1 — Core loop (in progress)
 - [ ] Email/password + OAuth signup, JWT access + rotating refresh tokens
-- [x] Local multipart upload with a 200 MiB request limit and SHA-256 source digest
+- [x] Local multipart upload with a 200 MiB request limit, SHA-256 source digest, and durable local metadata
 - [ ] Resumable multipart upload directly to object storage (pre-signed URLs, no bytes through app tier)
 - [ ] Content-addressed dedupe via SHA-256 (re-uploads cost zero storage)
 - [x] Async local FFmpeg worker creates a single-rendition HLS playlist and segments

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -32,18 +33,20 @@ type Video struct {
 	PlaybackURL string    `json:"playback_url,omitempty"`
 	Error       string    `json:"error,omitempty"`
 
-	sourceExt string
+	SourceExt string `json:"source_ext"`
 }
 
 type Server struct {
-	mu       sync.RWMutex
-	videos   map[string]*Video
-	mediaDir string
-	ffmpeg   string
-	jobs     chan string
+	mu            sync.RWMutex
+	videos        map[string]*Video
+	mediaDir      string
+	metadataPath  string
+	ffmpeg        string
+	jobs          chan string
+	allowedOrigin string
 }
 
-func NewServer(mediaDir, ffmpegPath string) (*Server, error) {
+func NewServer(mediaDir, ffmpegPath string, allowedOrigins ...string) (*Server, error) {
 	if err := os.MkdirAll(mediaDir, 0o750); err != nil {
 		return nil, fmt.Errorf("create media directory: %w", err)
 	}
@@ -51,13 +54,24 @@ func NewServer(mediaDir, ffmpegPath string) (*Server, error) {
 		ffmpegPath, _ = exec.LookPath("ffmpeg")
 	}
 	server := &Server{
-		videos:   make(map[string]*Video),
-		mediaDir: mediaDir,
-		ffmpeg:   ffmpegPath,
-		jobs:     make(chan string, 100),
+		videos:       make(map[string]*Video),
+		mediaDir:     mediaDir,
+		metadataPath: filepath.Join(mediaDir, "videos.json"),
+		ffmpeg:       ffmpegPath,
+		jobs:         make(chan string, 100),
+	}
+	if len(allowedOrigins) > 0 {
+		server.allowedOrigin = strings.TrimSpace(allowedOrigins[0])
+	}
+	pending, err := server.load()
+	if err != nil {
+		return nil, err
 	}
 	for range 2 {
 		go server.worker()
+	}
+	for _, id := range pending {
+		server.jobs <- id
 	}
 	return server, nil
 }
@@ -70,7 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/videos", s.createVideo)
 	mux.HandleFunc("GET /api/videos/{id}", s.getVideo)
 	mux.HandleFunc("GET /media/{id}/{file}", s.getMedia)
-	return mux
+	return cors(s.allowedOrigin, mux)
 }
 
 func (s *Server) createVideo(w http.ResponseWriter, r *http.Request) {
@@ -136,10 +150,17 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	video := &Video{
 		ID: id, Caption: strings.TrimSpace(r.FormValue("caption")), State: "UPLOADED",
-		SHA256: hex.EncodeToString(hasher.Sum(nil)), CreatedAt: now, UpdatedAt: now, sourceExt: ext,
+		SHA256: hex.EncodeToString(hasher.Sum(nil)), CreatedAt: now, UpdatedAt: now, SourceExt: ext,
 	}
 	s.mu.Lock()
 	s.videos[id] = video
+	if err := s.persistLocked(); err != nil {
+		delete(s.videos, id)
+		s.mu.Unlock()
+		_ = os.RemoveAll(dir)
+		writeError(w, http.StatusInternalServerError, "upload metadata could not be committed")
+		return
+	}
 	s.mu.Unlock()
 	select {
 	case s.jobs <- id:
@@ -195,8 +216,12 @@ func (s *Server) process(id string) {
 	}
 	video.State = "PROCESSING"
 	video.UpdatedAt = time.Now().UTC()
-	sourceExt := video.sourceExt
+	sourceExt := video.SourceExt
 	s.mu.Unlock()
+	if err := s.persist(); err != nil {
+		s.setFailure(id, "metadata_write_failed")
+		return
+	}
 
 	if s.ffmpeg == "" {
 		s.setFailure(id, "ffmpeg_not_found: install FFmpeg or set FFMPEG_PATH")
@@ -238,6 +263,13 @@ func (s *Server) process(id string) {
 		current.State = "READY"
 		current.PlaybackURL = "/media/" + id + "/index.m3u8"
 		current.UpdatedAt = time.Now().UTC()
+		if err := s.persistLocked(); err != nil {
+			current.State = "FAILED"
+			current.PlaybackURL = ""
+			current.Error = "metadata_write_failed"
+			current.UpdatedAt = time.Now().UTC()
+			_ = s.persistLocked()
+		}
 	}
 }
 
@@ -258,7 +290,92 @@ func (s *Server) setFailure(id, message string) {
 		video.State = "FAILED"
 		video.Error = message
 		video.UpdatedAt = time.Now().UTC()
+		if err := s.persistLocked(); err != nil {
+			log.Printf("persist failed video state for %s: %v", id, err)
+		}
 	}
+}
+
+func (s *Server) load() ([]string, error) {
+	data, err := os.ReadFile(s.metadataPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read video metadata: %w", err)
+	}
+	var records []Video
+	if err := json.Unmarshal(data, &records); err != nil {
+		return nil, fmt.Errorf("decode video metadata: %w", err)
+	}
+	pending := make([]string, 0)
+	for i := range records {
+		video := records[i]
+		if video.ID == "" || !allowedVideoExtension(video.SourceExt) {
+			return nil, fmt.Errorf("invalid video metadata record %q", video.ID)
+		}
+		if video.State == "UPLOADED" || video.State == "PROCESSING" {
+			if _, err := os.Stat(filepath.Join(s.mediaDir, video.ID, "source"+video.SourceExt)); err != nil {
+				video.State = "FAILED"
+				video.Error = "source_missing_after_restart"
+			} else {
+				video.State = "UPLOADED"
+				video.UpdatedAt = time.Now().UTC()
+				pending = append(pending, video.ID)
+			}
+		}
+		s.videos[video.ID] = &video
+	}
+	if err := s.persist(); err != nil {
+		return nil, fmt.Errorf("save recovered video metadata: %w", err)
+	}
+	return pending, nil
+}
+
+func (s *Server) persist() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.persistLocked()
+}
+
+func (s *Server) persistLocked() error {
+	ids := make([]string, 0, len(s.videos))
+	for id := range s.videos {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	records := make([]Video, 0, len(ids))
+	for _, id := range ids {
+		records = append(records, *s.videos[id])
+	}
+	data, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode video metadata: %w", err)
+	}
+	tempPath := s.metadataPath + ".tmp"
+	temp, err := os.OpenFile(tempPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("create metadata temp file: %w", err)
+	}
+	if _, err := temp.Write(append(data, '\n')); err != nil {
+		_ = temp.Close()
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("write metadata temp file: %w", err)
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("sync metadata temp file: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("close metadata temp file: %w", err)
+	}
+	if err := os.Rename(tempPath, s.metadataPath); err != nil {
+		_ = os.Remove(tempPath)
+		return fmt.Errorf("replace video metadata: %w", err)
+	}
+	return nil
 }
 
 func allowedVideoExtension(ext string) bool {
@@ -288,4 +405,21 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	if err := json.NewEncoder(w).Encode(value); err != nil && !errors.Is(err, http.ErrHandlerTimeout) {
 		log.Printf("write JSON response: %v", err)
 	}
+}
+
+func cors(allowedOrigin string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin != "" && origin == allowedOrigin {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }

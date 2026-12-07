@@ -19,7 +19,7 @@ func main() {
 		mediaDir = "./data/media"
 	}
 
-	app, err := video.NewServer(mediaDir, os.Getenv("FFMPEG_PATH"))
+	app, err := video.NewServer(mediaDir, os.Getenv("FFMPEG_PATH"), os.Getenv("CORS_ALLOWED_ORIGIN"))
 	if err != nil {
 		log.Fatal(err)
 	}
