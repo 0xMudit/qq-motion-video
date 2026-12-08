@@ -16,12 +16,22 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 const maxUploadBytes = 200 << 20
+
+var uploadsTotal = prometheus.NewCounter(prometheus.CounterOpts{Namespace: "qq_motion", Name: "uploads_total", Help: "Accepted video uploads."})
+var playbackEvents = prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "qq_motion", Name: "playback_events_total", Help: "Client playback events by bounded event type."}, []string{"event"})
+var transcodeDuration = prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: "qq_motion", Name: "transcode_duration_seconds", Help: "Video transcode duration in seconds.", Buckets: prometheus.DefBuckets})
+
+func init() { prometheus.MustRegister(uploadsTotal, playbackEvents, transcodeDuration) }
 
 type Video struct {
 	ID          string    `json:"id"`
@@ -32,6 +42,7 @@ type Video struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 	PlaybackURL string    `json:"playback_url,omitempty"`
 	Error       string    `json:"error,omitempty"`
+	Attempts    int       `json:"attempts"`
 
 	SourceExt string `json:"source_ext"`
 }
@@ -82,8 +93,11 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("POST /api/videos", s.createVideo)
+	mux.HandleFunc("GET /api/videos", s.listVideos)
 	mux.HandleFunc("GET /api/videos/{id}", s.getVideo)
+	mux.HandleFunc("POST /api/videos/{id}/events", s.recordPlaybackEvent)
 	mux.HandleFunc("GET /media/{id}/{file}", s.getMedia)
+	mux.Handle("GET /metrics", promhttp.Handler())
 	return cors(s.allowedOrigin, mux)
 }
 
@@ -162,6 +176,7 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Unlock()
+	uploadsTotal.Inc()
 	select {
 	case s.jobs <- id:
 	default:
@@ -179,6 +194,65 @@ func (s *Server) getVideo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, video)
+}
+
+func (s *Server) listVideos(w http.ResponseWriter, r *http.Request) {
+	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search")))
+	limit := 50
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	offset := 0
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			offset = n
+		}
+	}
+	s.mu.RLock()
+	records := make([]Video, 0, len(s.videos))
+	for _, video := range s.videos {
+		if query == "" || strings.Contains(strings.ToLower(video.Caption), query) {
+			records = append(records, *video)
+		}
+	}
+	s.mu.RUnlock()
+	sort.Slice(records, func(i, j int) bool { return records[i].CreatedAt.After(records[j].CreatedAt) })
+	total := len(records)
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"videos": records[offset:end], "total": total, "limit": limit, "offset": offset})
+}
+
+func (s *Server) recordPlaybackEvent(w http.ResponseWriter, r *http.Request) {
+	if _, exists := s.get(r.PathValue("id")); !exists {
+		writeError(w, http.StatusNotFound, "video not found")
+		return
+	}
+	var body struct {
+		Event string `json:"event"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "event JSON required")
+		return
+	}
+	switch body.Event {
+	case "startup", "buffering", "error", "ended":
+	default:
+		writeError(w, http.StatusBadRequest, "event must be startup, buffering, error, or ended")
+		return
+	}
+	playbackEvents.WithLabelValues(body.Event).Inc()
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) getMedia(w http.ResponseWriter, r *http.Request) {
@@ -208,6 +282,8 @@ func (s *Server) worker() {
 }
 
 func (s *Server) process(id string) {
+	started := time.Now()
+	defer func() { transcodeDuration.Observe(time.Since(started).Seconds()) }()
 	s.mu.Lock()
 	video := s.videos[id]
 	if video == nil {
@@ -215,6 +291,7 @@ func (s *Server) process(id string) {
 		return
 	}
 	video.State = "PROCESSING"
+	video.Attempts++
 	video.UpdatedAt = time.Now().UTC()
 	sourceExt := video.SourceExt
 	s.mu.Unlock()
@@ -285,15 +362,40 @@ func (s *Server) get(id string) (Video, bool) {
 
 func (s *Server) setFailure(id, message string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var retry bool
 	if video := s.videos[id]; video != nil {
+		retry = video.Attempts < 5
 		video.State = "FAILED"
+		if retry {
+			video.State = "UPLOADED"
+		}
 		video.Error = message
 		video.UpdatedAt = time.Now().UTC()
 		if err := s.persistLocked(); err != nil {
 			log.Printf("persist failed video state for %s: %v", id, err)
+			retry = false
 		}
 	}
+	s.mu.Unlock()
+	if retry {
+		backoff := time.Duration(1<<min(5, s.getAttempts(id))) * time.Second
+		time.AfterFunc(backoff, func() {
+			select {
+			case s.jobs <- id:
+			default:
+				s.setFailure(id, "processing_queue_full")
+			}
+		})
+	}
+}
+
+func (s *Server) getAttempts(id string) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if v := s.videos[id]; v != nil {
+		return v.Attempts
+	}
+	return 5
 }
 
 func (s *Server) load() ([]string, error) {
@@ -321,7 +423,9 @@ func (s *Server) load() ([]string, error) {
 			} else {
 				video.State = "UPLOADED"
 				video.UpdatedAt = time.Now().UTC()
-				pending = append(pending, video.ID)
+				if video.Attempts < 5 {
+					pending = append(pending, video.ID)
+				}
 			}
 		}
 		s.videos[video.ID] = &video

@@ -6,13 +6,17 @@ invariants, consistency boundaries, and failure behaviour.
 ## Implemented slice and boundary
 
 The current code accepts local multipart uploads, enforces a request-size cap, stores a SHA-256 digest and
-video metadata, queues FFmpeg jobs in-process, creates one HLS rendition, and serves the playlist and
-segments. Metadata updates are atomically replaced on local disk. On restart, incomplete uploads are
-requeued and ready records remain visible. Automated tests cover upload, transcode, and restart behavior.
+video metadata, exposes a paginated/searchable local catalog, queues FFmpeg jobs in-process, creates one HLS
+rendition, and serves the playlist and segments. Metadata updates are atomically replaced on local disk.
+Interrupted jobs are retried after restart with bounded attempts and exponential backoff. `/metrics` exports
+bounded upload/playback counters and transcode duration. Automated tests cover upload, transcode, and restart
+behavior.
 
 The Postgres source of truth, object storage, transactional outbox, broker-backed job queue, CDN, auth,
-moderation, and multi-region consistency described below are planned architecture. Local metadata and media
-are for one instance only and do not provide cross-instance transactions or high availability.
+moderation, adaptive rendition ladder, and multi-region consistency described below remain planned
+architecture. Local metadata and media are for one instance only and do not provide cross-instance
+transactions or high availability. See the [Engineering Handbook](index.md) for the implemented boundary and
+the [Operations guide](OPERATIONS.md) for deployment guidance.
 
 ---
 

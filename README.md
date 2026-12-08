@@ -6,11 +6,13 @@ This repository is not a tutorial clone. It is a load-model-first design: every 
 specific number on the capacity sheet forced it to exist. The goal is to answer, with numbers, the question
 *"what actually breaks at a million concurrent users, and what do you do about it?"*
 
-> **Status:** A local multipart upload API, persisted metadata, restartable in-process job queue, and asynchronous single-rendition FFmpeg-to-HLS pipeline are implemented. The 1M viewer and throughput figures below are design targets; they have not been measured. Metadata and media use one local disk and are not shared across instances.
+> **Status:** A local multipart upload API, persisted metadata, paginated/searchable catalog, bounded restart-safe retries, Prometheus playback/transcode metrics, and asynchronous single-rendition FFmpeg-to-HLS pipeline are implemented. The 1M viewer and throughput figures below are design targets; they have not been measured. Metadata and media use one local disk and are not shared across instances.
+
+> **Engineering docs:** Start at [docs/index.md](docs/index.md) for the end-to-end handbook, capacity model, data strategy, and current implementation boundary. See [Operations](docs/OPERATIONS.md) for API and deployment runbooks.
 
 ## Run locally
 
-Requires Go 1.22 or newer and FFmpeg on `PATH` (or set `FFMPEG_PATH`).
+Requires Go 1.26 or newer and FFmpeg on `PATH` (or set `FFMPEG_PATH`).
 
 ```powershell
 go run ./cmd/api
