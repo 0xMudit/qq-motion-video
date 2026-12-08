@@ -2,7 +2,7 @@
 
 <p align="center"><strong>One media graph. Three planes. A path from local prototype to global playback.</strong></p>
 
-| [Architecture](ARCHITECTURE.md) | [Operations](OPERATIONS.md) | [README](../README.md) | [Open roadmap issue](https://github.com/0xMudit/qq-motion-video/issues/1) |
+| [Architecture](ARCHITECTURE.md) | [Operations](OPERATIONS.md) | [Supabase setup](SUPABASE_SETUP.md) | [README](../README.md) | [Open roadmap issue](https://github.com/0xMudit/qq-motion-video/issues/1) |
 |:--|:--|:--|:--|
 
 ## Start here

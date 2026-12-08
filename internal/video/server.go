@@ -43,6 +43,7 @@ type Video struct {
 	PlaybackURL string    `json:"playback_url,omitempty"`
 	Error       string    `json:"error,omitempty"`
 	Attempts    int       `json:"attempts"`
+	OwnerID     string    `json:"owner_id,omitempty"`
 
 	SourceExt string `json:"source_ext"`
 }
@@ -55,6 +56,9 @@ type Server struct {
 	ffmpeg        string
 	jobs          chan string
 	allowedOrigin string
+	supabaseURL   string
+	supabaseKey   string
+	authHTTP      *http.Client
 }
 
 func NewServer(mediaDir, ffmpegPath string, allowedOrigins ...string) (*Server, error) {
@@ -70,6 +74,7 @@ func NewServer(mediaDir, ffmpegPath string, allowedOrigins ...string) (*Server, 
 		metadataPath: filepath.Join(mediaDir, "videos.json"),
 		ffmpeg:       ffmpegPath,
 		jobs:         make(chan string, 100),
+		authHTTP:     &http.Client{Timeout: 4 * time.Second},
 	}
 	if len(allowedOrigins) > 0 {
 		server.allowedOrigin = strings.TrimSpace(allowedOrigins[0])
@@ -87,6 +92,48 @@ func NewServer(mediaDir, ffmpegPath string, allowedOrigins ...string) (*Server, 
 	return server, nil
 }
 
+// SetSupabaseAuth enables Supabase token verification for upload requests.
+// The publishable/anon key is used only to call Supabase Auth, never as a DB credential.
+func (s *Server) SetSupabaseAuth(projectURL, publishableKey string) error {
+	projectURL = strings.TrimRight(strings.TrimSpace(projectURL), "/")
+	if projectURL == "" || publishableKey == "" {
+		return errors.New("SUPABASE_URL and SUPABASE_ANON_KEY must both be set")
+	}
+	s.supabaseURL, s.supabaseKey = projectURL, publishableKey
+	return nil
+}
+
+func (s *Server) verifiedOwner(r *http.Request) (string, error) {
+	if s.supabaseURL == "" {
+		return "", nil
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	if token == "" {
+		return "", errors.New("sign in is required")
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, s.supabaseURL+"/auth/v1/user", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("apikey", s.supabaseKey)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := s.authHTTP.Do(req)
+	if err != nil {
+		return "", errors.New("could not verify Supabase session")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", errors.New("invalid or expired Supabase session")
+	}
+	var user struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&user); err != nil || user.ID == "" {
+		return "", errors.New("Supabase returned an invalid user")
+	}
+	return user.ID, nil
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -102,6 +149,11 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) createVideo(w http.ResponseWriter, r *http.Request) {
+	ownerID, authErr := s.verifiedOwner(r)
+	if authErr != nil {
+		writeError(w, http.StatusUnauthorized, authErr.Error())
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes)
 	if err := r.ParseMultipartForm(8 << 20); err != nil {
 		writeError(w, http.StatusBadRequest, "expected multipart form with a video file under 200 MiB")
@@ -164,7 +216,7 @@ func (s *Server) createVideo(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	video := &Video{
 		ID: id, Caption: strings.TrimSpace(r.FormValue("caption")), State: "UPLOADED",
-		SHA256: hex.EncodeToString(hasher.Sum(nil)), CreatedAt: now, UpdatedAt: now, SourceExt: ext,
+		SHA256: hex.EncodeToString(hasher.Sum(nil)), CreatedAt: now, UpdatedAt: now, SourceExt: ext, OwnerID: ownerID,
 	}
 	s.mu.Lock()
 	s.videos[id] = video
@@ -518,7 +570,7 @@ func cors(allowedOrigin string, next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

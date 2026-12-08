@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: qq-motion-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: MEDIA_DIR
+        value: /data
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: CORS_ALLOWED_ORIGIN
+        value: https://0xmudit.github.io

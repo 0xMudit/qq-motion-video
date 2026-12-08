@@ -23,6 +23,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	supabaseURL, supabaseKey := os.Getenv("SUPABASE_URL"), os.Getenv("SUPABASE_ANON_KEY")
+	if supabaseURL != "" || supabaseKey != "" {
+		if err := app.SetSupabaseAuth(supabaseURL, supabaseKey); err != nil {
+			log.Fatal(err)
+		}
+	}
 	server := &http.Server{
 		Addr:              ":" + port,
 		Handler:           app.Handler(),
