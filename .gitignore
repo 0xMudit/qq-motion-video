@@ -43,3 +43,5 @@ secrets/
 .vscode/
 .DS_Store
 Thumbs.db
+
+supabase/.temp/
