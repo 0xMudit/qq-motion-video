@@ -1,10 +1,8 @@
-# QQ Motion Video
+# QQ Motion Video · Video processing in Go
 
-**A short-form video platform prototype designed toward 1,000,000 concurrent viewers.**
+**Upload video to a Go API, transcode it to HLS with FFmpeg and track playback and retry metrics in Prometheus.**
 
-This repository is not a tutorial clone. It is a load-model-first design: every component exists because a
-specific number on the capacity sheet forced it to exist. The goal is to answer, with numbers, the question
-*"what actually breaks at a million concurrent users, and what do you do about it?"*
+[Run locally](#run-locally) · [Video service](internal/video/server.go) · [Server tests](internal/video/server_test.go)
 
 > **Status:** A local multipart upload API, persisted metadata, paginated/searchable catalog, bounded restart-safe retries, Prometheus playback/transcode metrics, and asynchronous single-rendition FFmpeg-to-HLS pipeline are implemented. The 1M viewer and throughput figures below are design targets; they have not been measured. Metadata and media use one local disk and are not shared across instances.
 
